@@ -86,7 +86,8 @@ jobs:
           }
           if (-not $env:CLAVE) { throw "falta el secret con la contraseña de admin" }
           $sh = New-Object -ComObject WScript.Shell
-          $p = Start-Process $env:EXE -PassThru
+          New-Item -ItemType Directory -Force registros | Out-Null
+          $p = Start-Process $env:EXE -PassThru -RedirectStandardOutput registros\salida.log -RedirectStandardError registros\errores.log
           $ok = $false
           for ($i = 0; $i -lt 60; $i++) {
             Start-Sleep 2
@@ -111,6 +112,10 @@ jobs:
           Clic 90 588; Start-Sleep 12; Foto '4-mi-certificado'
           Clic 73 178; Start-Sleep 12; Foto '5-ruffy-ai'
           Start-Sleep 60; Foto '6-un-minuto-despues'
+          $jstack = Join-Path $env:JAVA_HOME_21_X64 'bin\jstack.exe'
+          if (Test-Path $jstack) { & $jstack -l $p.Id > registros\hilos.txt 2>&1; "hilos: $((Get-Item registros\hilos.txt).Length) bytes" }
+          Get-ChildItem "$env:USERPROFILE" -Recurse -Depth 3 -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -match 'ruffy|rumbo' } | ForEach-Object { "carpeta: $($_.FullName)" }
+          wsl.exe --status 2>&1 | Select-Object -First 5 | ForEach-Object { "wsl: $_" }
           "sigue abierto: $(-not $p.HasExited)"
           Get-Process | Where-Object { $_.MainWindowTitle } | ForEach-Object { "ventana: $($_.ProcessName) «$($_.MainWindowTitle)»" }
 

@@ -1,0 +1,126 @@
+# Comprueba el programa de cada oficina como lo hará la gestoría: en un Windows limpio lo baja de aquí, mira su suma,
+# lo instala, lo abre, entra con el usuario admin y saca capturas. Solo a mano (Actions, «Run workflow»).
+# La contraseña de cada oficina va en un secret (CLAVE_ADMIN_<SLUG>) que se borra al terminar la comprobación.
+# Las capturas duran un día: el repositorio es público.
+name: comprobar-oficina
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Versión del programa
+        required: true
+        default: "1.9.14"
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - slug: casado-negrin
+            secreto: CLAVE_ADMIN_CASADO_NEGRIN
+          - slug: jorge-alvarez
+            secreto: CLAVE_ADMIN_JORGE_ALVAREZ
+    env:
+      SLUG: ${{ matrix.slug }}
+      VERSION: ${{ inputs.version }}
+      REPO: ${{ github.repository }}
+      CLAVE: ${{ secrets[matrix.secreto] }}
+    steps:
+      - name: Bajar el programa y mirar su suma
+        shell: pwsh
+        run: |
+          $msi = "Ruffy-$env:SLUG-$env:VERSION.msi"
+          $base = "https://github.com/$env:REPO/releases/download/v$env:VERSION-$env:SLUG"
+          Invoke-WebRequest "$base/$msi" -OutFile $msi
+          Invoke-WebRequest "$base/$msi.sha256" -OutFile "$msi.sha256"
+          $esperada = ((Get-Content "$msi.sha256" -Raw).Trim() -split '\s+')[0].ToLower()
+          $real = (Get-FileHash $msi -Algorithm SHA256).Hash.ToLower()
+          "suma publicada $esperada"; "suma del fichero $real"
+          if ($esperada -ne $real) { throw "la suma no coincide" }
+          $firma = Get-AuthenticodeSignature $msi
+          "firma: $($firma.Status) $($firma.SignerCertificate.Subject)"
+          "MSI=$msi" >> $env:GITHUB_ENV
+
+      - name: Su servidor contesta (como lo ve el programa)
+        shell: pwsh
+        run: |
+          foreach ($u in @("https://crm-$env:SLUG.ruffycrm.com/actuator/health", "https://crm-$env:SLUG.ruffycrm.com/api/marca",
+                           "https://crm-$env:SLUG.ruffycrm.com/api/version", "https://bot-$env:SLUG.ruffycrm.com/health")) {
+            $r = Invoke-WebRequest $u -UseBasicParsing -TimeoutSec 30
+            "$($r.StatusCode) $u $($r.Content.Substring(0, [Math]::Min(200, $r.Content.Length)))"
+          }
+
+      - name: Instalar (doble clic sin preguntas)
+        shell: pwsh
+        run: |
+          $p = Start-Process msiexec -ArgumentList "/i `"$env:MSI`" /qn /l*v instalar.log" -Wait -PassThru
+          "msiexec terminó con $($p.ExitCode)"
+          if ($p.ExitCode -ne 0) { Get-Content instalar.log -Tail 60; throw "no se instaló" }
+          $exe = Get-ChildItem "$env:LOCALAPPDATA", "$env:ProgramFiles" -Recurse -Filter Ruffy.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $exe) { throw "no encuentro Ruffy.exe" }
+          "instalado en $($exe.FullName)"
+          $cfg = Join-Path $exe.DirectoryName "app\Ruffy.cfg"
+          Select-String -Path $cfg -Pattern 'rumbo.server.url|ruffy.oficina|rumbo.app.version' | ForEach-Object { $_.Line }
+          "EXE=$($exe.FullName)" >> $env:GITHUB_ENV
+          Get-ChildItem "$env:APPDATA\Microsoft\Windows\Start Menu\Programs" -Recurse -Filter *.lnk | Where-Object Name -like 'Ruffy*' | ForEach-Object { "acceso directo: $($_.FullName)" }
+
+      - name: Abrir Ruffy y entrar con admin
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          New-Item -ItemType Directory -Force fotos | Out-Null
+          function Foto([string]$n) {
+            $b = [System.Windows.Forms.SystemInformation]::VirtualScreen
+            $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+            $g = [System.Drawing.Graphics]::FromImage($bmp)
+            $g.CopyFromScreen($b.Left, $b.Top, 0, 0, $bmp.Size)
+            $bmp.Save("fotos\$env:SLUG-$n.png"); $g.Dispose(); $bmp.Dispose()
+          }
+          if (-not $env:CLAVE) { throw "falta el secret con la contraseña de admin" }
+          $sh = New-Object -ComObject WScript.Shell
+          $p = Start-Process $env:EXE -PassThru
+          $ok = $false
+          for ($i = 0; $i -lt 60; $i++) {
+            Start-Sleep 2
+            if ($sh.AppActivate('Acceso a Ruffy')) { $ok = $true; break }
+          }
+          Foto '1-acceso'
+          if (-not $ok) { Get-Process | Where-Object ProcessName -like '*uffy*' | Format-Table -AutoSize; throw "no sale la ventana de acceso" }
+          Start-Sleep 3
+          $null = $sh.AppActivate('Acceso a Ruffy')
+          $sh.SendKeys('admin'); Start-Sleep -Milliseconds 400
+          $sh.SendKeys('{TAB}'); Start-Sleep -Milliseconds 400
+          $sh.SendKeys(($env:CLAVE -replace '([+^%~(){}\[\]])', '{$1}')); Start-Sleep -Milliseconds 400
+          Foto '2-relleno'
+          $sh.SendKeys('{ENTER}')
+          Start-Sleep 25; Foto '3-dentro'
+          Start-Sleep 25; Foto '4-despues'
+          "sigue abierto: $(-not $p.HasExited)"
+          Get-Process | Where-Object { $_.MainWindowTitle } | ForEach-Object { "ventana: $($_.ProcessName) «$($_.MainWindowTitle)»" }
+
+      - name: Registros del programa
+        if: always()
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force registros | Out-Null
+          Get-ChildItem "$env:USERPROFILE\.rumbo-crm", "$env:LOCALAPPDATA\Ruffy*", "$env:APPDATA\Ruffy*", "$env:TEMP" -Recurse -Include *.log -ErrorAction SilentlyContinue |
+            Where-Object { $_.LastWriteTime -gt (Get-Date).AddMinutes(-30) -and $_.Length -lt 5MB } |
+            ForEach-Object { "$($_.FullName) ($($_.Length) bytes)"; Copy-Item $_.FullName "registros\$($_.Directory.Name)-$($_.Name)" -ErrorAction SilentlyContinue }
+          if (Test-Path instalar.log) { Copy-Item instalar.log registros\ }
+          Get-Process | Where-Object ProcessName -like '*uffy*' | Stop-Process -Force -ErrorAction SilentlyContinue
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: comprobacion-${{ matrix.slug }}
+          path: |
+            fotos
+            registros
+          retention-days: 1

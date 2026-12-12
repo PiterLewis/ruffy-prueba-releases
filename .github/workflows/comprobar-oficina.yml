@@ -54,7 +54,8 @@ jobs:
           foreach ($u in @("https://crm-$env:SLUG.ruffycrm.com/actuator/health", "https://crm-$env:SLUG.ruffycrm.com/api/marca",
                            "https://crm-$env:SLUG.ruffycrm.com/api/version", "https://bot-$env:SLUG.ruffycrm.com/health")) {
             $r = Invoke-WebRequest $u -UseBasicParsing -TimeoutSec 30
-            "$($r.StatusCode) $u $($r.Content.Substring(0, [Math]::Min(200, $r.Content.Length)))"
+            $t = if ($r.Content -is [string]) { $r.Content } else { [Text.Encoding]::UTF8.GetString($r.Content) }
+            "$($r.StatusCode) $u $($t.Substring(0, [Math]::Min(200, $t.Length)))"
           }
 
       - name: Instalar (doble clic sin preguntas)

@@ -102,7 +102,15 @@ jobs:
           Foto '2-relleno'
           $sh.SendKeys('{ENTER}')
           Start-Sleep 25; Foto '3-dentro'
-          Start-Sleep 25; Foto '4-despues'
+          Add-Type -Namespace W -Name Raton -MemberDefinition @'
+          [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+          [DllImport("user32.dll")] public static extern void mouse_event(int f, int x, int y, int d, int e);
+          '@
+          function Clic([int]$x, [int]$y) { [W.Raton]::SetCursorPos($x, $y) | Out-Null; Start-Sleep -Milliseconds 200; [W.Raton]::mouse_event(2, 0, 0, 0, 0); [W.Raton]::mouse_event(4, 0, 0, 0, 0) }
+          # La barra lateral a 1024x768: «Mi certificado» y «Ruffy AI»
+          Clic 90 588; Start-Sleep 12; Foto '4-mi-certificado'
+          Clic 73 178; Start-Sleep 12; Foto '5-ruffy-ai'
+          Start-Sleep 60; Foto '6-un-minuto-despues'
           "sigue abierto: $(-not $p.HasExited)"
           Get-Process | Where-Object { $_.MainWindowTitle } | ForEach-Object { "ventana: $($_.ProcessName) «$($_.MainWindowTitle)»" }
 
